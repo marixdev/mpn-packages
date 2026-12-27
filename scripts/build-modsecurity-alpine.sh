@@ -39,6 +39,8 @@ for p in connector modsec yajl crs; do tar xzf "$p.tgz" -C "$p" --strip-componen
 
 # yajl: static, position-independent, so it can sit inside a shared object.
 prefix="$work/prefix"
+# YAJL 2.1.0 CLI targets use the removed CMake LOCATION policy. Build only the library.
+sed -i '/^ADD_SUBDIRECTORY(test)/,$d' yajl/CMakeLists.txt
 (cd yajl && mkdir build && cd build &&
   cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_BUILD_TYPE=Release .. > "$work/yajl.log" 2>&1 &&
   make -j"$(nproc)" >> "$work/yajl.log" 2>&1 && make install >> "$work/yajl.log" 2>&1) || { tail -30 "$work/yajl.log"; exit 1; }
