@@ -1,0 +1,57 @@
+name: Alpine nginx module compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [test/alpine-modules]
+    paths:
+      - 'scripts/*-alpine*.sh'
+      - 'scripts/check-alpine-module.sh'
+      - '.github/workflows/alpine-modules.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  native-build:
+    name: ${{ matrix.module }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [modsecurity, pagespeed]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify container and architecture
+        run: |
+          docker pull alpine:3.25
+          docker run --rm alpine:3.25 sh -ec 'cat /etc/alpine-release; uname -m'
+          case "${{ matrix.arch }}" in
+            amd64) test "$(uname -m)" = x86_64 ;;
+            arm64) test "$(uname -m)" = aarch64 ;;
+          esac
+      - name: Build native musl module from source
+        run: |
+          mkdir -p out
+          docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out" alpine:3.25 \
+            sh -ec 'apk add --no-cache bash && bash /src/scripts/build-${{ matrix.module }}-alpine.sh /out'
+      - name: Clean runtime functional test (no gcompat)
+        run: |
+          docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out:ro" alpine:3.25 \
+            sh -ec 'apk add --no-cache bash && bash /src/scripts/check-alpine-module.sh ${{ matrix.module }}'
+      - name: Record checksums
+        run: |
+          cd out
+          sha256sum ./*.so > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alpine3.25-${{ matrix.module }}-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
