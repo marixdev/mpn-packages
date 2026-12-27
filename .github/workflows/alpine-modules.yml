@@ -15,7 +15,7 @@ jobs:
   native-build:
     name: ${{ matrix.module }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -45,10 +45,20 @@ jobs:
         run: |
           docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out:ro" alpine:3.25 \
             sh -ec 'apk add --no-cache bash && bash /src/scripts/check-alpine-module.sh ${{ matrix.module }}'
+      - name: Build signed experimental ModSecurity APKs
+        if: matrix.module == 'modsecurity'
+        run: |
+          docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out" alpine:3.25 \
+            sh -ec 'apk add --no-cache bash && bash /src/scripts/package-modsecurity-alpine.sh /out'
+      - name: Test APK install upgrade remove reinstall on clean Alpine
+        if: matrix.module == 'modsecurity'
+        run: |
+          docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out:ro" alpine:3.25 \
+            sh -ec 'apk add --no-cache bash && bash /src/scripts/check-modsecurity-apk-alpine.sh'
       - name: Record checksums
         run: |
           cd out
-          sha256sum ./*.so > SHA256SUMS
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: alpine3.25-${{ matrix.module }}-${{ matrix.arch }}

@@ -110,12 +110,21 @@ crsout="$out/coreruleset-${CRS_VERSION}.tar.gz"
 # --- test: the module has to load and has to block ---------------------------------------------------------------------------
 t="$(mktemp -d)"
 chmod 755 "$t"
-mkdir -p "$t/www"
+mkdir -p "$t/www" "$t/logs"
 echo hello > "$t/www/index.html"
 cp "$work/modsec/modsecurity.conf-recommended" "$t/modsecurity.conf"
 cp "$work/modsec/unicode.mapping" "$t/unicode.mapping"
 sed -i 's/^SecRuleEngine .*/SecRuleEngine On/' "$t/modsecurity.conf"
 cp "$work/crs/crs-setup.conf.example" "$t/crs-setup.conf"
+# Files consumed by the experimental APK packager (do not auto-enable WAF).
+mkdir -p "$out/package-data/licenses" "$out/package-data/config"
+cp "$work/modsec/modsecurity.conf-recommended" "$out/package-data/config/modsecurity.conf.example"
+cp "$work/modsec/unicode.mapping" "$out/package-data/config/"
+cp "$work/crs/crs-setup.conf.example" "$out/package-data/config/"
+cp "$work/modsec/LICENSE" "$out/package-data/licenses/ModSecurity.txt"
+cp "$work/connector/LICENSE" "$out/package-data/licenses/ModSecurity-nginx.txt"
+cp "$work/yajl/COPYING" "$out/package-data/licenses/YAJL.txt"
+cp "$work/crs/LICENSE" "$out/package-data/licenses/OWASP-CRS.txt"
 cat > "$t/simple.conf" << EOF
 Include $t/modsecurity.conf
 SecRule ARGS "@contains attack" "id:1001,phase:2,deny,status:403,log"

@@ -11,7 +11,7 @@ case "$module" in
 esac
 so="$(find /out -name "$pattern")"
 test -f "$so"
-mkdir -p /w/www /w/cache /w/tmp
+mkdir -p /w/www /w/cache /w/tmp /w/logs
 chmod 755 /w /w/www
 chmod 777 /w/cache /w/tmp
 printf '<html><head></head><body>\n  <p>hello</p>\n<!-- a comment -->\n</body></html>\n' > /w/www/index.html
