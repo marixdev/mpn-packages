@@ -90,7 +90,7 @@ cp objs/ngx_http_modsecurity_module.so "$so"
 strip --strip-unneeded "$so"
 readelf -d "$so"
 if readelf -d "$so" | grep -Eq "libc\.so\.6|ld-linux"; then echo "Unexpected glibc dependency"; exit 1; fi
-if ldd "$so" | grep -qE 'libmodsecurity|libyajl'; then echo "FAIL  the module still needs a shared libmodsecurity or libyajl" >&2; ldd "$so" >&2; exit 1; fi
+if readelf -d "$so" | grep -E '\(NEEDED\).*lib(modsecurity|yajl)'; then echo "FAIL the module needs a shared libmodsecurity or libyajl" >&2; exit 1; fi
 {
   echo "distro: ${el} ($(. /etc/os-release; echo "$PRETTY_NAME"))"
   echo "cpu: $(uname -m)"
@@ -100,7 +100,7 @@ if ldd "$so" | grep -qE 'libmodsecurity|libyajl'; then echo "FAIL  the module st
   echo "yajl: ${YAJL_VERSION} (static, inside the module)"
   echo "libc: musl (Alpine)"
   echo "links:"
-  ldd "$so" | sed 's/^/  /'
+  readelf -d "$so" | sed -n '/NEEDED/p'
 } | tee "$out/info-${el}${suffix}.txt"
 
 # The OWASP Core Rule Set is published next to the module, as the panel installs it on EL (there is no package).
@@ -143,7 +143,7 @@ http {
 }
 EOF
 }
-code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+code() { curl --max-time 15 -s -o /dev/null -w '%{http_code}' "$@"; }
 fail=0
 expect() { if [ "$2" = "$3" ]; then echo "ok    $1 -> $3"; else echo "FAIL  $1 -> $3 (wanted $2)"; fail=1; fi; }
 # The workers of the nginx.org package run as "nginx" and must read the rules.
