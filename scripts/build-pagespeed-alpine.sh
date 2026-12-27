@@ -62,6 +62,18 @@ fi''')
 replace('if [ "${DISTRO}" = "resolute" ] && [ "$(uname -m)" = "x86_64" ] && [ -f vendor/aom/build/cmake/aom_optimization.cmake ]; then',
         'if { [ "${DISTRO}" = "resolute" ] || [ "${DISTRO}" = "alpine" ]; } && [ "$(uname -m)" = "x86_64" ] && [ -f vendor/aom/build/cmake/aom_optimization.cmake ]; then')
 p.write_text(s)
+# Stock Alpine Nginx enables HTTP/3. Its configured headers require QUIC and
+# HTTP/3 include paths; keep the runtime ABI instead of disabling HTTP/3.
+b=Path("bazel/nginx.BUILD")
+v=b.read_text()
+assert v.count('        "src/event/*.h",') == 2
+assert v.count('        "src/event",') == 2
+v=v.replace('        "src/event/*.h",','        "src/event/*.h",\n        "src/event/quic/*.h",')
+v=v.replace('        "src/event",','        "src/event",\n        "src/event/quic",\n        "src/http/v3",')
+anchor='    name = "nginx_core_headers",\n    hdrs = glob([\n        "src/core/*.h",\n        "src/http/*.h",'
+assert v.count(anchor) == 1
+v=v.replace(anchor,anchor+'\n        "src/http/v2/*.h",\n        "src/http/v3/*.h",')
+b.write_text(v)
 PY
 bash -n install/nginx/build_module_in_container.sh
 # ARM64's official glibc launcher segfaulted in the previous experiment.
@@ -83,6 +95,16 @@ if [ "$arch" = arm64 ]; then
     mkdir source
     unzip -q "$dist" -d source
     cd source
+    # On 64-bit musl off_t is already 64 bits. The glibc-only off64_t
+    # name is unavailable; use the same alias Bazel uses for macOS.
+    python3 - <<'BOOTSTRAP_PATCH'
+from pathlib import Path
+p=Path("src/tools/singlejar/port.h")
+s=p.read_text()
+anchor="#if defined(__APPLE__)\ntypedef off_t off64_t;"
+assert s.count(anchor)==1, "Bazel singlejar portability anchor changed"
+p.write_text(s.replace(anchor,"#if defined(__APPLE__) || (defined(__linux__) && !defined(__GLIBC__))\ntypedef off_t off64_t;"))
+BOOTSTRAP_PATCH
     env EXTRA_BAZEL_ARGS="--tool_java_runtime_version=local_jdk --jobs=2" bash ./compile.sh
     install -m 755 output/bazel /usr/local/bin/bazel-native
     readelf -d /usr/local/bin/bazel-native

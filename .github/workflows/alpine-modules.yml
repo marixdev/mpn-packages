@@ -45,6 +45,22 @@ jobs:
         run: |
           docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out:ro" alpine:3.25 \
             sh -ec 'apk add --no-cache bash && bash /src/scripts/check-alpine-module.sh ${{ matrix.module }}'
+      - name: Record independently verified ModSecurity module checksums
+        if: matrix.module == 'modsecurity'
+        run: |
+          cd out
+          sha256sum ./*.so ./coreruleset-*.tar.gz > RAW-SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: matrix.module == 'modsecurity'
+        with:
+          name: alpine3.25-modsecurity-raw-${{ matrix.arch }}
+          path: |
+            out/*.so
+            out/coreruleset-*.tar.gz
+            out/info-*.txt
+            out/RAW-SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
       - name: Build signed experimental ModSecurity APKs
         if: matrix.module == 'modsecurity'
         run: |
