@@ -7,7 +7,7 @@ pkg=mpn-nginx-mod-modsecurity
 module=/usr/lib/nginx/modules/ngx_http_modsecurity_module.so
 conf=/etc/nginx/modules/60_modsecurity.conf
 apk add "/out/apk/$pkg-3.0.17-r0.apk"
-apk info -e "$pkg"
+apk info -e "$pkg=3.0.17-r0"
 test -f "$module" && test -f "$conf"
 nginx -t
 mkdir -p /w/www /w/logs /w/tmp
@@ -44,12 +44,15 @@ smoke() {
 }
 smoke
 apk add "/out/apk/$pkg-3.0.17-r1.apk"
-apk info -v "$pkg" | grep -q '3.0.17-r1'
+apk info -e "$pkg=3.0.17-r1"
+if apk info -e "$pkg=3.0.17-r0"; then echo "old revision is still installed" >&2; exit 1; fi
 nginx -t
 smoke
 apk del "$pkg"
+if apk info -e "$pkg"; then echo "package still installed" >&2; exit 1; fi
 test ! -e "$module" && test ! -e "$conf"
 nginx -t
 apk add "/out/apk/$pkg-3.0.17-r0.apk"
+apk info -e "$pkg=3.0.17-r0"
 smoke
 echo "PASS: signed APK install, upgrade, remove, reinstall, functional nginx smoke"

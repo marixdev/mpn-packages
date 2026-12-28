@@ -61,6 +61,17 @@ fi''')
 # resolute leg. Keep its actual assembly probe; do not skip it.
 replace('if [ "${DISTRO}" = "resolute" ] && [ "$(uname -m)" = "x86_64" ] && [ -f vendor/aom/build/cmake/aom_optimization.cmake ]; then',
         'if { [ "${DISTRO}" = "resolute" ] || [ "${DISTRO}" = "alpine" ]; } && [ "$(uname -m)" = "x86_64" ] && [ -f vendor/aom/build/cmake/aom_optimization.cmake ]; then')
+# PSOL's harvested include directories can contain a different TLS
+# implementation (e.g. vendored BoringSSL). Nginx must compile against
+# the same system OpenSSL as the installed nginx package, including QUIC.
+replace('  [ -d "${abs}" ] && CC_OPT="${CC_OPT} -I${abs}"',
+        '''  if [ "${DISTRO}" = "alpine" ] && [ -f "${abs}/openssl/ssl.h" ]; then
+    echo "Alpine: not shadowing system OpenSSL with ${abs}" >&2
+    continue
+  fi
+  [ -d "${abs}" ] && CC_OPT="${CC_OPT} -I${abs}"''')
+replace('  ./configure "${CONFIGURE_ARGS[@]}"',
+        '  ./configure "${CONFIGURE_ARGS[@]}" || { tail -n 150 objs/autoconf.err >&2; exit 1; }')
 p.write_text(s)
 # Stock Alpine Nginx enables HTTP/3. Its configured headers require QUIC and
 # HTTP/3 include paths; keep the runtime ABI instead of disabling HTTP/3.
@@ -104,6 +115,18 @@ s=p.read_text()
 anchor="#if defined(__APPLE__)\ntypedef off_t off64_t;"
 assert s.count(anchor)==1, "Bazel singlejar portability anchor changed"
 p.write_text(s.replace(anchor,"#if defined(__APPLE__) || (defined(__linux__) && !defined(__GLIBC__))\ntypedef off_t off64_t;"))
+# musl uses the native 64-bit stat/fstatat interfaces, not glibc's
+# legacy stat64 aliases. Keep the glibc branch unchanged.
+p=Path("src/main/native/unix_jni.h")
+s=p.read_text()
+anchor="#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)\n// stat64"
+assert s.count(anchor)==1, "Bazel stat portability anchor changed"
+p.write_text(s.replace(anchor, "#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || (defined(__linux__) && !defined(__GLIBC__))\n// stat64"))
+p=Path("src/main/native/unix_jni_linux.cc")
+s=p.read_text()
+anchor="  return fstatat64(dirfd, name, statbuf, flags);"
+assert s.count(anchor)==1, "Bazel fstatat portability anchor changed"
+p.write_text(s.replace(anchor, "#if defined(__GLIBC__)\n"+anchor+"\n#else\n  return fstatat(dirfd, name, statbuf, flags);\n#endif"))
 BOOTSTRAP_PATCH
     env EXTRA_BAZEL_ARGS="--tool_java_runtime_version=local_jdk --jobs=2" bash ./compile.sh
     install -m 755 output/bazel /usr/local/bin/bazel-native
