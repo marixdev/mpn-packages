@@ -16,16 +16,15 @@ case "$(uname -m)" in
   aarch64) arch=arm64; suffix=-arm64; sha=e20e8b0f4f240091b7a55bf17b9398bd4f40ee70ae0208dff95dd4c445fb4010 ;;
   *) exit 2 ;;
 esac
-# Only x86_64 needs the official glibc Bazel launcher. ARM64 bootstraps
-# Bazel natively below, so do not let gcompat's GLIBC-versioned symbols
-# contaminate the native build/link environment on that architecture.
+# Bazelisk on AMD64 and rules_foreign_cc's downloaded CMake on ARM64
+# require a glibc-compatible loader. Keep gcompat for build tools only;
+# remove it after the static archive and include harvest on ARM64, before
+# the final native nginx module link and strict ELF gate.
+apk add --no-cache gcompat
 if [ "$arch" = amd64 ]; then
-  apk add --no-cache gcompat
   curl -fsSL -o /usr/local/bin/bazelisk "https://github.com/bazelbuild/bazelisk/releases/download/v1.29.0/bazelisk-linux-$arch"
   echo "$sha  /usr/local/bin/bazelisk" | sha256sum -c -
   chmod +x /usr/local/bin/bazelisk
-else
-  if apk info -e gcompat; then echo "unexpected gcompat in native ARM64 builder"; exit 1; fi
 fi
 work="$(mktemp -d)"
 cd "$work"
@@ -82,6 +81,15 @@ replace('  ./configure "${CONFIGURE_ARGS[@]}"',
         '  ./configure "${CONFIGURE_ARGS[@]}" || { tail -n 150 objs/autoconf.err >&2; exit 1; }')
 replace('"${SCRIPTDIR}/assert_symbol_hygiene.sh" "${OUT_SO}"',
         'if [ "${DISTRO}" = "alpine" ]; then\n  python3 /src/scripts/check-pagespeed-musl-symbols.py "${OUT_SO}"\nelse\n  "${SCRIPTDIR}/assert_symbol_hygiene.sh" "${OUT_SO}"\nfi')
+# All Bazel build/aquery steps have finished before the upstream nginx link.
+# Do not alter the ELF gate or accept any GLIBC-versioned reference.
+replace('echo "==> configure nginx --add-dynamic-module + make modules"',
+        '''if [ "${DISTRO}" = "alpine" ] && [ "$(uname -m)" = "aarch64" ]; then
+  echo "==> Remove build-tool gcompat before musl module link"
+  apk del gcompat
+  if apk info -e gcompat; then echo "gcompat still installed"; exit 1; fi
+fi
+echo "==> configure nginx --add-dynamic-module + make modules"''')
 p.write_text(s)
 # Static curl in the PSOL archive references these native Alpine libraries.
 # Keep the private crypto archive; do not add system libssl/libcrypto.
