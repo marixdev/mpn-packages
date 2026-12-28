@@ -1,0 +1,122 @@
+name: Nginx 1.30.9 unified upgrade candidate
+on:
+  push:
+    branches: [test/alpine-modules]
+    paths:
+      - '.github/workflows/nginx-unified-candidate.yml'
+      - 'scripts/check-nginx-unified.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  NGINX_VERSION: "1.30.9"
+  CONNECTOR_VERSION: "1.0.4"
+  CONNECTOR_SHA256: "6bdc7570911be884c1e43aaf85046137f9fde0cfa0dd4a55b853c81c45a13313"
+  MODSEC_VERSION: "3.0.17"
+  MODSEC_SHA256: "f283b33d5c21130fd3a15c84a93a1abe12bd1949edaf44288b12af571b671a50"
+  YAJL_VERSION: "2.1.0"
+  YAJL_SHA256: "3fb73364a5a30efe615046d07e6db9d09fd2b41c763c5f7d3bfb121cd5c5ac5a"
+  CRS_VERSION: "4.25.2"
+  CRS_SHA256: "a3ecf5d5b0f8001e2eaf2006448fc8e22d6b645d7fc1c71268be5b99a7395a2d"
+jobs:
+  source:
+    name: Verify upstream source signature
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - id: source
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$(mktemp -d)"
+          chmod 700 "$GNUPGHOME"
+          cd "$GNUPGHOME"
+          # These are the actual release signing-key URLs listed at
+          # https://nginx.org/en/pgp_keys.html (HTTPS, not a public keyserver).
+          for key in arut pluknet sb thresh sai; do
+            curl -fsSL --proto '=https' -o "$key.key" "https://nginx.org/keys/$key.key"
+            gpg --batch --import "$key.key"
+          done
+          file="nginx-$NGINX_VERSION.tar.gz"
+          for f in "$file" "$file.asc"; do
+            curl -fsSL --proto '=https' -o "$f" "https://nginx.org/download/$f"
+          done
+          gpg --batch --verify "$file.asc" "$file"
+          sha="$(sha256sum "$file" | cut -d ' ' -f1)"
+          echo "NGINX_SOURCE_VERIFIED version=$NGINX_VERSION sha256=$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+  platform:
+    name: Nginx + ModSecurity / ${{ matrix.target }} / ${{ matrix.arch }}
+    needs: source
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        target: [jammy, noble, resolute, bookworm, trixie, el9, el10, alpine3.25]
+        include:
+          - { target: jammy, image: "ubuntu:22.04", family: ubuntu }
+          - { target: noble, image: "ubuntu:24.04", family: ubuntu }
+          - { target: resolute, image: "ubuntu:26.04", family: ubuntu }
+          - { target: bookworm, image: "debian:12", family: debian }
+          - { target: trixie, image: "debian:13", family: debian }
+          - { target: el9, image: "almalinux:9", family: el }
+          - { target: el10, image: "almalinux:10", family: el }
+          - { target: alpine3.25, image: "alpine:3.25", family: alpine }
+    env:
+      NGINX_SHA256: ${{ needs.source.outputs.sha }}
+      TARGET: ${{ matrix.target }}
+      FAMILY: ${{ matrix.family }}
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify signed native packages and IPv4/IPv6 HTTP
+        run: |
+          set -euo pipefail
+          docker run --rm --init -e NGINX_VERSION -e FAMILY -e TARGET -v "$PWD:/src:ro" "$IMAGE" sh -ec '
+            case "$FAMILY" in
+              alpine)
+                apk add --no-cache bash curl ca-certificates "nginx=$NGINX_VERSION-r0" "nginx-openrc=$NGINX_VERSION-r0";;
+              el)
+                bash /src/scripts/install-nginx-org-el.sh "$NGINX_VERSION";;
+              debian|ubuntu)
+                bash /src/scripts/install-nginx-org.sh "$TARGET" "$FAMILY" "$NGINX_VERSION";;
+            esac
+            bash /src/scripts/check-nginx-unified.sh "$NGINX_VERSION" "$FAMILY"
+          '
+      - name: Build and test native ModSecurity for the same exact Nginx
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          docker run --rm --init -e NGINX_VERSION -e NGINX_SHA256 -e CONNECTOR_VERSION -e CONNECTOR_SHA256 \
+            -e MODSEC_VERSION -e MODSEC_SHA256 -e YAJL_VERSION -e YAJL_SHA256 -e CRS_VERSION -e CRS_SHA256 \
+            -e FAMILY -e TARGET -v "$PWD:/src:ro" -v "$PWD/out:/out" "$IMAGE" sh -ec '
+            case "$FAMILY" in
+              alpine)
+                apk add --no-cache bash
+                bash /src/scripts/build-modsecurity-alpine.sh /out
+                ;;
+              el)
+                bash /src/scripts/build-modsecurity-el.sh "$TARGET" /out
+                ;;
+              debian|ubuntu)
+                bash /src/scripts/build-modsecurity.sh "$TARGET" "$FAMILY" /out
+                ;;
+            esac
+          '
+          if [ "$FAMILY" = alpine ]; then
+            docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out:ro" "$IMAGE" \
+              sh -ec 'apk add --no-cache bash && bash /src/scripts/check-alpine-module.sh modsecurity'
+          fi
+          cd out
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nginx1.30.9-modsecurity-${{ matrix.target }}-${{ matrix.arch }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
