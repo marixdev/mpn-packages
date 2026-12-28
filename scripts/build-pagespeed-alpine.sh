@@ -9,17 +9,24 @@ apk add --no-cache nginx="$ngx-r0" nginx-mod-dev="$ngx-r0" build-base \
   clang lld llvm linux-headers zlib-dev pcre2-dev openssl-dev curl-dev \
   brotli-dev zstd-dev libidn2-dev nghttp2-dev binutils \
   python3 perl git curl wget ca-certificates unzip zip gperf bison flex nasm \
-  cmake ninja m4 patch pkgconf coreutils findutils file gcompat openjdk21-jdk
+  cmake ninja m4 patch pkgconf coreutils findutils file openjdk21-jdk
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
 case "$(uname -m)" in
   x86_64) arch=amd64; suffix=""; sha=5a408715e932c0250d28bd84555f12edbf70117de42f9181691c736eacc4a992 ;;
   aarch64) arch=arm64; suffix=-arm64; sha=e20e8b0f4f240091b7a55bf17b9398bd4f40ee70ae0208dff95dd4c445fb4010 ;;
   *) exit 2 ;;
 esac
-# Use the upstream pinned launcher; gcompat is build-tool-only, never installed for runtime.
-curl -fsSL -o /usr/local/bin/bazelisk "https://github.com/bazelbuild/bazelisk/releases/download/v1.29.0/bazelisk-linux-$arch"
-echo "$sha  /usr/local/bin/bazelisk" | sha256sum -c -
-chmod +x /usr/local/bin/bazelisk
+# Only x86_64 needs the official glibc Bazel launcher. ARM64 bootstraps
+# Bazel natively below, so do not let gcompat's GLIBC-versioned symbols
+# contaminate the native build/link environment on that architecture.
+if [ "$arch" = amd64 ]; then
+  apk add --no-cache gcompat
+  curl -fsSL -o /usr/local/bin/bazelisk "https://github.com/bazelbuild/bazelisk/releases/download/v1.29.0/bazelisk-linux-$arch"
+  echo "$sha  /usr/local/bin/bazelisk" | sha256sum -c -
+  chmod +x /usr/local/bin/bazelisk
+else
+  if apk info -e gcompat; then echo "unexpected gcompat in native ARM64 builder"; exit 1; fi
+fi
 work="$(mktemp -d)"
 cd "$work"
 base="https://github.com/We-Amp/mod_pagespeed/releases/download/module-v$ver"
@@ -82,7 +89,13 @@ p=Path("pagespeed/nginx/config")
 s=p.read_text()
 anchor="    -lstdc++\n"
 assert s.count(anchor)==1
-p.write_text(s.replace(anchor, anchor+"    -lbrotlidec -lzstd -lidn2 -lnghttp2\n"))
+import platform
+libs = "    -lbrotlidec -lzstd -lidn2 -lnghttp2"
+if platform.machine() == "aarch64":
+    # Record the provider of any frame-registration references. The strict
+    # ELF gate still rejects every GLIBC-versioned symbol.
+    libs += " -Wl,--trace-symbol=__register_frame_info -Wl,--trace-symbol=__deregister_frame_info"
+p.write_text(s.replace(anchor, anchor+libs+"\n"))
 # Stock Alpine Nginx enables HTTP/3. Its configured headers require QUIC and
 # HTTP/3 include paths; keep the runtime ABI instead of disabling HTTP/3.
 b=Path("bazel/nginx.BUILD")
@@ -148,7 +161,14 @@ fi
 "$bazel_cmd" --server_javabase="$JAVA_HOME" version
 export SKIP_DEPS=1 BAZEL="$bazel_cmd" BAZEL_CPUS=2 MAKE_JOBS=2
 so="$out/ngx_pagespeed_module-alpine3.25-nginx$ngx$suffix.so"
-bash install/nginx/build_module_in_container.sh alpine -o "$so"
+if ! bash install/nginx/build_module_in_container.sh alpine -o "$so"; then
+  if [ -f "$so" ]; then
+    readelf -Wd "$so"
+    readelf -W --version-info "$so"
+    readelf -W --dyn-syms "$so" | grep -E 'GLIBC_|(de)?register_frame_info' || true
+  fi
+  exit 1
+fi
 readelf -d "$so"
 readelf --version-info "$so" > "$out/pagespeed-symbol-versions.txt"
 if readelf -d "$so" | grep -E 'libc\.so\.6|ld-linux'; then exit 1; fi
