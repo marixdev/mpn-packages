@@ -3,6 +3,9 @@
 set -euo pipefail
 module="${1:?modsecurity or pagespeed}"
 apk add --no-cache nginx=1.30.9-r0 curl libstdc++ libxml2 pcre2
+if [ "$module" = pagespeed ]; then
+  apk add --no-cache libgcc brotli-libs zstd-libs libidn2 nghttp2-libs
+fi
 if apk info -e gcompat; then echo "unexpected gcompat runtime"; exit 1; fi
 case "$module" in
   modsecurity) pattern='ngx_http_modsecurity_module-*.so' ;;

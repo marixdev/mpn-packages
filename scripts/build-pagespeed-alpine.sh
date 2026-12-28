@@ -7,6 +7,7 @@ ver=2.8.1
 ngx=1.30.9
 apk add --no-cache nginx="$ngx-r0" nginx-mod-dev="$ngx-r0" build-base \
   clang lld llvm linux-headers zlib-dev pcre2-dev openssl-dev curl-dev \
+  brotli-dev zstd-dev libidn2-dev nghttp2-dev binutils \
   python3 perl git curl wget ca-certificates unzip zip gperf bison flex nasm \
   cmake ninja m4 patch pkgconf coreutils findutils file gcompat openjdk21-jdk
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
@@ -72,7 +73,16 @@ replace('  [ -d "${abs}" ] && CC_OPT="${CC_OPT} -I${abs}"',
   [ -d "${abs}" ] && CC_OPT="${CC_OPT} -I${abs}"''')
 replace('  ./configure "${CONFIGURE_ARGS[@]}"',
         '  ./configure "${CONFIGURE_ARGS[@]}" || { tail -n 150 objs/autoconf.err >&2; exit 1; }')
+replace('"${SCRIPTDIR}/assert_symbol_hygiene.sh" "${OUT_SO}"',
+        'if [ "${DISTRO}" = "alpine" ]; then\n  python3 /src/scripts/check-pagespeed-musl-symbols.py "${OUT_SO}"\nelse\n  "${SCRIPTDIR}/assert_symbol_hygiene.sh" "${OUT_SO}"\nfi')
 p.write_text(s)
+# Static curl in the PSOL archive references these native Alpine libraries.
+# Keep the private crypto archive; do not add system libssl/libcrypto.
+p=Path("pagespeed/nginx/config")
+s=p.read_text()
+anchor="    -lstdc++\n"
+assert s.count(anchor)==1
+p.write_text(s.replace(anchor, anchor+"    -lbrotlidec -lzstd -lidn2 -lnghttp2\n"))
 # Stock Alpine Nginx enables HTTP/3. Its configured headers require QUIC and
 # HTTP/3 include paths; keep the runtime ABI instead of disabling HTTP/3.
 b=Path("bazel/nginx.BUILD")
