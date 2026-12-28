@@ -1,0 +1,52 @@
+name: PageSpeed for unified Nginx 1.30.9
+on:
+  push:
+    branches: [test/alpine-modules]
+    paths: ['.github/workflows/pagespeed-unified-candidate.yml', 'scripts/build-pagespeed-alpine.sh', 'scripts/build-pagespeed.sh', 'scripts/check-pagespeed-musl-symbols.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  NGX: "1.30.9"
+  NGX_SHA: "ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039"
+  TAG: "module-v2.8.1"
+jobs:
+  pagespeed:
+    name: PageSpeed / ${{ matrix.target }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        target: [jammy, noble, resolute, bookworm, trixie, el9, el10, alpine3.25]
+        arch: [amd64, arm64]
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Free space for native build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          docker image prune -af >/dev/null
+          df -h /
+      - name: Build and test exactly matching module
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          if [ "$TARGET" = alpine3.25 ]; then
+            docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out" alpine:3.25 sh -ec 'apk add --no-cache bash && bash /src/scripts/build-pagespeed-alpine.sh /out'
+            docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out:ro" alpine:3.25 sh -ec 'apk add --no-cache bash && bash /src/scripts/check-alpine-module.sh pagespeed'
+          else
+            bash scripts/build-pagespeed.sh "$TARGET" "$NGX" "$NGX_SHA" "$TAG" "$PWD/out"
+          fi
+          cd out
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pagespeed-nginx1.30.9-${{ matrix.target }}-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
