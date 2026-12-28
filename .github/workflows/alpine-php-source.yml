@@ -1,0 +1,36 @@
+name: PHP 8.2 source build Alpine musl (experimental)
+on:
+  push:
+    branches: [test/alpine-modules]
+    paths:
+      - 'scripts/build-php-alpine.sh'
+      - '.github/workflows/alpine-php-source.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and exercise PHP CLI/FPM on musl
+        run: |
+          mkdir -p "$PWD/out"
+          docker run --rm -v "$PWD/scripts:/src:ro" -v "$PWD/out:/out" alpine:3.25 sh /src/build-php-alpine.sh 8.2.36 df50a00d2b453096608bf2bd98a9fab9a3df8678a77b93011b65c3cfe9a018fa /out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: php-8.2-alpine3.25-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: warn
