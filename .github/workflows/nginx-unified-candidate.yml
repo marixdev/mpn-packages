@@ -44,6 +44,7 @@ jobs:
           done
           gpg --batch --verify "$file.asc" "$file"
           sha="$(sha256sum "$file" | cut -d ' ' -f1)"
+          test "$sha" = "ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039"
           echo "NGINX_SOURCE_VERIFIED version=$NGINX_VERSION sha256=$sha"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
   platform:

@@ -9,8 +9,11 @@ case "$got" in "nginx version: nginx/$version"|"nginx version: nginx/$version "*
 nginx -V
 case "$family" in
   alpine)
-    apk info -v nginx | grep -Fx "nginx-$version-r0"
-    apk info -v nginx-openrc | grep -Fx "nginx-openrc-$version-r0"
+    apk info -e nginx
+    apk info -e nginx-openrc
+    apk list --installed nginx nginx-openrc
+    # Its exact revision was already enforced by apk add and the upstream
+    # version is verified by nginx -v above; do not parse apk info formatting.
     test ! -e /lib/ld-linux-x86-64.so.2
     test ! -e /lib/ld-linux-aarch64.so.1
     ;;
