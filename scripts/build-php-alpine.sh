@@ -17,7 +17,7 @@ prefix=/opt/mpn/php/$mm
 test ! -e "$prefix"
 apk add --no-cache build-base linux-headers autoconf bison re2c pkgconf xz tar curl ca-certificates perl \
   libxml2-dev curl-dev sqlite-dev oniguruma-dev openssl-dev libzip-dev zlib-dev bzip2-dev \
-  libpng-dev libjpeg-turbo-dev libwebp-dev freetype-dev pax-utils fcgi
+  libpng-dev libjpeg-turbo-dev libwebp-dev freetype-dev pax-utils fcgi python3
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -79,6 +79,26 @@ case "$mm" in
     ;;
 esac
 cd src
+# musl's fopencookie seek callback takes off_t *, not an integer value.
+# Upstream PHP fixed the legacy fallback in 8.2; use its pointer branch
+# for our musl-only builds (also preserves TSRMLS_FETCH in PHP 5.6).
+python3 - <<'PY'
+from pathlib import Path
+import re
+p = Path("main/streams/cast.c")
+s = p.read_text()
+if re.search(r"static int stream_cookie_seeker\(void \*cookie, off_t \*position, int whence\)", s):
+    print("native musl seeker already present")
+else:
+    pat = r"# ifdef COOKIE_SEEKER_USES_OFF64_T\n(static int stream_cookie_seeker\(void \*cookie, (?:__)?off64_t \*position, int whence\)\n\{.*?\n\})\n# else\nstatic int stream_cookie_seeker\(void \*cookie, (?:zend_)?off_t position, int whence\)\n\{.*?\n\}\n# endif"
+    def musl(m):
+        return re.sub(r"(?:__)?off64_t \*position", "off_t *position", m.group(1), count=1)
+    patched, count = re.subn(pat, musl, s, flags=re.S)
+    if count != 1:
+        raise SystemExit("unrecognized fopencookie seek callback")
+    p.write_text(patched)
+    print("patched native musl fopencookie seeker")
+PY
 set -- --prefix="$prefix" --with-config-file-path="$prefix/etc" --with-config-file-scan-dir="$prefix/etc/conf.d" \
   --enable-fpm --disable-cgi --enable-opcache --enable-mbstring --enable-mysqlnd --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \
   --with-sqlite3 --with-pdo-sqlite --with-curl "$ossl_arg" --with-zlib --with-bz2

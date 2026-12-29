@@ -26,6 +26,8 @@ test "$("$prefix/bin/php" -r 'echo PHP_VERSION;')" = "$version"
 if [ "$mm" = 5.6 ]; then
   "$prefix/bin/php" -r 'exit(extension_loaded("mysql") ? 0 : 1);'
 fi
+# Exercise GD decoding from a PHP stream, not just extension registration.
+"$prefix/bin/php" -r '$tmp=tempnam(sys_get_temp_dir(),"mpngd"); $im=imagecreatetruecolor(8,8); if(!imagejpeg($im,$tmp)) exit(1); $uri="data://image/jpeg;base64,".base64_encode(file_get_contents($tmp)); $decoded=imagecreatefromjpeg($uri); unlink($tmp); if(!$decoded || imagesx($decoded)!==8) exit(1);'
 # TLS through PHP streams and through libcurl must both operate independently.
 "$prefix/bin/php" -d default_socket_timeout=20 -r '$r=file_get_contents("https://www.php.net/"); exit($r===false ? 1 : 0);'
 "$prefix/bin/php" -r '$c=curl_init("https://www.php.net/"); curl_setopt($c,CURLOPT_RETURNTRANSFER,true); curl_setopt($c,CURLOPT_TIMEOUT,30); $r=curl_exec($c); exit($r===false ? 1 : 0);'
