@@ -1,0 +1,75 @@
+name: Stage tested Alpine PHP packages
+on:
+  push:
+    branches: [test/alpine-modules]
+    paths: ['.github/workflows/stage-alpine-php-rc.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: alpine-php-325-rc1
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/test/alpine-modules'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: "52444123948"
+      SOURCE: "1bef544e693358d065e01007e29a153f974f3928"
+      TAG: alpine-php-3.25-rc1
+    steps:
+      - name: Validate and collect tested artifacts from pinned run
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg source "$SOURCE" '
+            .head_sha == $source and .head_branch == "test/alpine-modules" and .conclusion == "success" and .status == "completed" and .path == ".github/workflows/alpine-php-source.yml"'
+          mkdir -p raw stage
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --dir raw --pattern 'php-*-alpine3.25-*'
+          versions=(5.6.40 7.0.33 7.1.33 7.2.34 7.3.33 7.4.33 8.0.30 8.1.34 8.2.36)
+          for version in "${versions[@]}"; do
+            for arch in amd64 arm64; do
+              name="php-$version-alpine3.25-$arch"
+              dir="raw/$name"
+              test -d "$dir"
+              test -f "$dir/$name.tar.xz"
+              test -f "$dir/runtime-libraries.txt"
+              test -f "$dir/SHA256SUMS"
+              test "$(wc -l < "$dir/SHA256SUMS")" -eq 1
+              grep -Ex "[0-9a-f]{64}  $name[.]tar[.]xz" "$dir/SHA256SUMS"
+              (cd "$dir" && sha256sum --strict -c SHA256SUMS)
+              test -s "$dir/runtime-libraries.txt"
+              if grep -Evq '^[A-Za-z0-9_.+-]+[.]so([.][0-9]+)*$' "$dir/runtime-libraries.txt"; then
+                echo "Invalid runtime dependency list: $name" >&2
+                exit 1
+              fi
+              cp "$dir/$name.tar.xz" stage/
+              cp "$dir/runtime-libraries.txt" "stage/$name-runtime-libraries.txt"
+            done
+          done
+          test "$(find stage -type f -name '*.tar.xz' | wc -l)" -eq 18
+          test "$(find stage -type f -name '*-runtime-libraries.txt' | wc -l)" -eq 18
+          (cd stage && sha256sum *.tar.xz *-runtime-libraries.txt > SHA256SUMS)
+          printf 'repository=%s\nworkflow_run=%s\nsource_commit=%s\n' "$GITHUB_REPOSITORY" "$RUN" "$SOURCE" > stage/PROVENANCE.txt
+      - name: Store checked candidate assets for installer integration
+        uses: actions/upload-artifact@v4
+        with:
+          name: alpine-php-3.25-rc1-verified
+          path: stage/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish isolated package prerelease (never latest)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Candidate release already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          gh release create "$TAG" stage/* --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --prerelease --draft --latest=false \
+            --title "Alpine 3.25 PHP runtime candidates (RC1)" \
+            --notes "Tested musl PHP 5.6–8.2 AMD64 and ARM64 artifacts from run $RUN, for Mini Panel integration testing only. Legacy PHP and bundled older OpenSSL are end-of-life; do not use for new public sites. Not a stable panel update."
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
