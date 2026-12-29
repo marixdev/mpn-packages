@@ -69,6 +69,15 @@ case "$mm" in
     ;;
 esac
 
+# PHP <= 7.3 uses freetype-config, removed in modern FreeType.
+case "$mm" in
+  5.6|7.[0-3])
+    if ! command -v freetype-config >/dev/null; then
+      printf '#!/bin/sh\ncase "$1" in --cflags) exec pkg-config --cflags freetype2;; --libs) exec pkg-config --libs freetype2;; --version) exec pkg-config --modversion freetype2;; esac\n' > /usr/local/bin/freetype-config
+      chmod +x /usr/local/bin/freetype-config
+    fi
+    ;;
+esac
 cd src
 set -- --prefix="$prefix" --with-config-file-path="$prefix/etc" --with-config-file-scan-dir="$prefix/etc/conf.d" \
   --enable-fpm --disable-cgi --enable-opcache --enable-mbstring --enable-mysqlnd --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \
@@ -78,10 +87,6 @@ case "$mm" in
     # Same ARM64 register constraint fix as the checked EL build.
     sed -i 's/: "=X"(__tmpvar), "=X"(usedval)/: "=\&r"(__tmpvar), "=\&r"(usedval)/; s/: "X"(a), "X"(b));/: "r"(a), "r"(b));/' Zend/zend_multiply.h
     grep -q '"=&r"(__tmpvar), "=&r"(usedval)' Zend/zend_multiply.h
-    if ! command -v freetype-config >/dev/null; then
-      printf '#!/bin/sh\ncase "$1" in --cflags) exec pkg-config --cflags freetype2;; --libs) exec pkg-config --libs freetype2;; --version) exec pkg-config --modversion freetype2;; esac\n' > /usr/local/bin/freetype-config
-      chmod +x /usr/local/bin/freetype-config
-    fi
     export LIBS="-ldl -lpthread"
     set -- "$@" --with-mysql=mysqlnd --with-libxml-dir=/usr --enable-xml --enable-dom --enable-simplexml --enable-xmlreader --enable-xmlwriter \
       --enable-zip --with-gd --with-jpeg-dir=/usr --with-png-dir=/usr --with-freetype-dir=/usr
