@@ -1,0 +1,93 @@
+name: Stage tested Nginx glibc modules
+on:
+  push:
+    branches: [test/alpine-modules]
+    paths: ['.github/workflows/stage-nginx-1309-glibc-rc.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: nginx-1309-glibc-rc1
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/test/alpine-modules'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MODSEC_RUN: "52320121240"
+      MODSEC_SOURCE: "8763539d540f23373196b645a3fc231e4d9a3799"
+      PAGESPEED_RUN: "52443180074"
+      PAGESPEED_SOURCE: "ca23b54b0f323152c1daf119ec89fb25ce7fa34a"
+      TAG: nginx-1.30.9-glibc-rc1
+    steps:
+      - name: Verify exact sources and all 28 glibc build jobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify_jobs() {
+            local run="$1" source="$2" workflow="$3" prefix="$4" d jobs
+            d=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+            jq -e --arg source "$source" --arg workflow "$workflow" '
+              .head_sha == $source and .head_branch == "test/alpine-modules" and .path == $workflow' <<<"$d" >/dev/null
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100")
+            for target in jammy noble resolute bookworm trixie el9 el10; do
+              for arch in amd64 arm64; do
+                jq -e --arg name "$prefix / $target / $arch" '
+                  [.jobs[] | select(.name == $name)] | length == 1 and all(.[]; .status == "completed" and .conclusion == "success")' <<<"$jobs" >/dev/null
+              done
+            done
+          }
+          verify_jobs "$MODSEC_RUN" "$MODSEC_SOURCE" .github/workflows/nginx-unified-candidate.yml "Nginx + ModSecurity"
+          verify_jobs "$PAGESPEED_RUN" "$PAGESPEED_SOURCE" .github/workflows/pagespeed-unified-candidate.yml "PageSpeed"
+      - name: Collect all 28 glibc modules, verify checksums and generate manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p modsec pagespeed stage
+          gh run download "$MODSEC_RUN" --repo "$GITHUB_REPOSITORY" --dir modsec --pattern 'nginx1.30.9-modsecurity-*'
+          gh run download "$PAGESPEED_RUN" --repo "$GITHUB_REPOSITORY" --dir pagespeed --pattern 'pagespeed-nginx1.30.9-*'
+          for target in jammy noble resolute bookworm trixie el9 el10; do
+            for arch in amd64 arm64; do
+              suffix=""
+              if [ "$arch" = arm64 ]; then suffix="-arm64"; fi
+              mdir="modsec/nginx1.30.9-modsecurity-$target-$arch"
+              pdir="pagespeed/pagespeed-nginx1.30.9-$target-$arch"
+              (cd "$mdir" && sha256sum --strict -c SHA256SUMS)
+              (cd "$pdir" && sha256sum --strict -c SHA256SUMS)
+              mname="ngx_http_modsecurity_module-$target-nginx1.30.9$suffix.so"
+              pname="ngx_pagespeed_module-$target-nginx1.30.9$suffix.so"
+              test -s "$mdir/$mname"
+              test -s "$pdir/$pname"
+              cp "$mdir/$mname" "$pdir/$pname" stage/
+              if [ -f "$mdir/coreruleset-4.25.2.tar.gz" ]; then
+                printf '%s  %s\n' a3ecf5d5b0f8001e2eaf2006448fc8e22d6b645d7fc1c71268be5b99a7395a2d "$mdir/coreruleset-4.25.2.tar.gz" | sha256sum -c - 
+                cp "$mdir/coreruleset-4.25.2.tar.gz" stage/
+              fi
+            done
+          done
+          test "$(find stage -name '*.so' -type f | wc -l)" -eq 28
+          test -s stage/coreruleset-4.25.2.tar.gz
+          (cd stage && sha256sum *.so *.tar.gz > SHA256SUMS)
+          printf 'pagespeed_run=%s\npagespeed_commit=%s\nmodsecurity_run=%s\nmodsecurity_commit=%s\n' "$PAGESPEED_RUN" "$PAGESPEED_SOURCE" "$MODSEC_RUN" "$MODSEC_SOURCE" > stage/PROVENANCE.txt
+      - name: Preserve validated candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: nginx-1.30.9-glibc-rc1-verified
+          path: stage/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish matching package prerelease (never latest)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Candidate release already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          gh release create "$TAG" stage/* --repo "$GITHUB_REPOSITORY" --target "$PAGESPEED_SOURCE" --prerelease --draft --latest=false \
+            --title "Nginx 1.30.9 glibc matching modules (RC1)" \
+            --notes "28 verified Debian, Ubuntu and EL modules from pinned successful per-target Actions jobs. Alpine modules intentionally excluded; integration candidate only, not a stable Mini Panel release."
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
