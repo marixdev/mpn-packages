@@ -1,0 +1,56 @@
+#!/bin/sh
+# For the disposable builder or a fresh Alpine 3.25 container only.
+set -eu
+version="${1:?PHP version}"
+echo "$version" | grep -Eq '^(5\.6|7\.[0-4]|8\.[0-2])\.[0-9]+$'
+mm="${version%.*}"
+slot="$(printf %s "$mm" | tr -d .)"
+prefix="/opt/mpn/php/$mm"
+if [ "${2:-}" = artifact ]; then
+  case "$(uname -m)" in x86_64) arch=amd64;; aarch64) arch=arm64;; *) exit 2;; esac
+  cd /out
+  sha256sum -c SHA256SUMS
+  test ! -e "$prefix"
+  # Dependencies are derived from the ELF NEEDED fields of the tested artifact.
+  set -- ca-certificates fcgi curl xz tar
+  while IFS= read -r lib; do
+    echo "$lib" | grep -Eq '^[A-Za-z0-9_.+-]+$'
+    set -- "$@" "so:$lib"
+  done < runtime-libraries.txt
+  apk add --no-cache "$@"
+  tar -xJf "php-$version-alpine3.25-$arch.tar.xz" -C /
+fi
+"$prefix/bin/php" -v
+test "$("$prefix/bin/php" -r 'echo PHP_VERSION;')" = "$version"
+"$prefix/bin/php" -r 'foreach (["mysqli","pdo_mysql","pdo_sqlite","sqlite3","curl","openssl","zip","mbstring","gd","xml","Zend OPcache"] as $m) { if (!extension_loaded($m)) {fwrite(STDERR, "missing $m\n"); exit(1);} } $db=new SQLite3(":memory:"); if ($db->querySingle("SELECT 42") != 42) exit(1); echo OPENSSL_VERSION_TEXT, PHP_EOL;'
+if [ "$mm" = 5.6 ]; then
+  "$prefix/bin/php" -r 'exit(extension_loaded("mysql") ? 0 : 1);'
+fi
+# TLS through PHP streams and through libcurl must both operate independently.
+"$prefix/bin/php" -d default_socket_timeout=20 -r '$r=file_get_contents("https://www.php.net/"); exit($r===false ? 1 : 0);'
+"$prefix/bin/php" -r '$c=curl_init("https://www.php.net/"); curl_setopt($c,CURLOPT_RETURNTRANSFER,true); curl_setopt($c,CURLOPT_TIMEOUT,30); $r=curl_exec($c); exit($r===false ? 1 : 0);'
+sock="/run/mpn-php$slot-test.sock"
+pid="/run/mpn-php$slot-fpm.pid"
+pool="$prefix/etc/php-fpm.d/test.conf"
+test ! -e "$pool"
+cleanup() {
+  if [ -s "$pid" ]; then kill "$(cat "$pid")" 2>/dev/null || true; fi
+  rm -f "$pool"
+}
+trap cleanup EXIT
+mkdir -p /srv/php-test
+printf '%s\n' '<?php $db=new SQLite3(":memory:"); echo "PHP_FPM_OK ".PHP_VERSION." ".$db->querySingle("SELECT 42");' >/srv/php-test/index.php
+cat > "$pool" <<EOF
+[test]
+user = nobody
+group = nobody
+listen = $sock
+listen.mode = 0600
+pm = ondemand
+pm.max_children = 1
+EOF
+"$prefix/sbin/php-fpm" -t
+"$prefix/sbin/php-fpm"
+for i in $(seq 1 10); do test -S "$sock" && break; sleep 1; done
+SCRIPT_FILENAME=/srv/php-test/index.php REQUEST_METHOD=GET cgi-fcgi -bind -connect "$sock" | grep -F "PHP_FPM_OK $version 42"
+echo "PHP_RUNTIME_PASS $version"
