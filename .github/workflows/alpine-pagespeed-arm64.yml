@@ -1,0 +1,31 @@
+name: Alpine PageSpeed ARM64 targeted verification
+on:
+  push:
+    branches: [test/alpine-modules]
+    paths:
+      - 'scripts/build-pagespeed-alpine.sh'
+      - 'scripts/check-pagespeed-musl-symbols.py'
+      - 'scripts/check-alpine-module.sh'
+      - '.github/workflows/alpine-pagespeed-arm64.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build PageSpeed for stock Alpine Nginx 1.30.9
+        run: |
+          mkdir -p "$PWD/out"
+          docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out" alpine:3.25 sh -ec 'apk add --no-cache bash && bash /src/scripts/build-pagespeed-alpine.sh /out'
+      - name: Verify native ELF providers and HTML rewriting on clean Alpine
+        run: docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/out:/out:ro" alpine:3.25 sh -ec 'apk add --no-cache bash && bash /src/scripts/check-alpine-module.sh pagespeed'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pagespeed-alpine3.25-arm64-nginx1.30.9
+          path: out/
+          if-no-files-found: error

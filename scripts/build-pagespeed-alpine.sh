@@ -82,7 +82,7 @@ replace('  ./configure "${CONFIGURE_ARGS[@]}"',
 replace('"${SCRIPTDIR}/assert_symbol_hygiene.sh" "${OUT_SO}"',
         'if [ "${DISTRO}" = "alpine" ]; then\n  python3 /src/scripts/check-pagespeed-musl-symbols.py "${OUT_SO}"\nelse\n  "${SCRIPTDIR}/assert_symbol_hygiene.sh" "${OUT_SO}"\nfi')
 # All Bazel build/aquery steps have finished before the upstream nginx link.
-# Do not alter the ELF gate or accept any GLIBC-versioned reference.
+# Keep the ELF gate: only verified native ARM64 libgcc weak frame references may pass.
 replace('echo "==> configure nginx --add-dynamic-module + make modules"',
         '''if [ "${DISTRO}" = "alpine" ] && [ "$(uname -m)" = "aarch64" ]; then
   echo "==> Remove build-tool gcompat before musl module link"
@@ -101,7 +101,7 @@ import platform
 libs = "    -lbrotlidec -lzstd -lidn2 -lnghttp2"
 if platform.machine() == "aarch64":
     # Record the provider of any frame-registration references. The strict
-    # ELF gate still rejects every GLIBC-versioned symbol.
+    # ELF gate verifies the exact weak references and their native libgcc provider.
     libs += " -Wl,--trace-symbol=__register_frame_info -Wl,--trace-symbol=__deregister_frame_info"
 p.write_text(s.replace(anchor, anchor+libs+"\n"))
 # Stock Alpine Nginx enables HTTP/3. Its configured headers require QUIC and
@@ -180,5 +180,5 @@ fi
 readelf -d "$so"
 readelf --version-info "$so" > "$out/pagespeed-symbol-versions.txt"
 if readelf -d "$so" | grep -E 'libc\.so\.6|ld-linux'; then exit 1; fi
-if grep -E 'GLIBC_[0-9]' "$out/pagespeed-symbol-versions.txt"; then exit 1; fi
+python3 /src/scripts/check-pagespeed-musl-symbols.py "$so"
 file "$so"

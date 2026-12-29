@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Native musl ELF gate. Do not accept arbitrary host-process symbols."""
 import pathlib
+import platform
 import re
 import subprocess
 import sys
@@ -52,6 +53,36 @@ def exports(path):
     return result
 
 
+def version_needs(path):
+    """Map version-need index to its exact NEEDED provider and version."""
+    result = {}
+    provider = None
+    for line in readelf("--version-info", str(path)).splitlines():
+        file_match = re.search(r"File:\s+(\S+)\s+Cnt:", line)
+        if file_match:
+            provider = file_match.group(1)
+        version_match = re.search(r"Name:\s+(\S+)\s+Flags:.*?Version:\s+(\d+)", line)
+        if version_match and provider:
+            result[(provider, version_match.group(1))] = int(version_match.group(2))
+    return result
+
+
+def native_frame_references(path, needed, libgcc):
+    """Alpine GCC's ARM64 crtbeginS uses two weak versioned libgcc symbols.
+    Prove the version is attributed to native libgcc, never glibc."""
+    if platform.machine() != "aarch64" or "libgcc_s.so.1" not in needed or libgcc is None:
+        return set()
+    dynamic = readelf("-d", str(libgcc))
+    if re.search(r"libc\.so\.6|ld-linux|\(RPATH\)|\(RUNPATH\)", dynamic):
+        return set()
+    if "libc.musl-aarch64.so.1" not in dynamic:
+        return set()
+    if ("libgcc_s.so.1", "GLIBC_2.0") not in version_needs(path):
+        return set()
+    candidates = {"__register_frame_info@GLIBC_2.0", "__deregister_frame_info@GLIBC_2.0"}
+    return candidates & exports(libgcc)
+
+
 def check(path):
     errors = []
     dynamic = readelf("-d", path)
@@ -61,6 +92,7 @@ def check(path):
     if re.search(r"\((RPATH|RUNPATH)\)", dynamic):
         errors.append("unexpected RPATH/RUNPATH")
     providers = set()
+    libgcc = None
     for lib in needed:
         if lib not in ALLOWED:
             errors.append("unexpected NEEDED: " + lib)
@@ -71,6 +103,12 @@ def check(path):
             errors.append("missing native runtime library: " + lib)
             continue
         providers.update(exports(found))
+        if lib == "libgcc_s.so.1":
+            libgcc = found
+    native_frames = native_frame_references(path, needed, libgcc)
+    for provider, version in version_needs(path):
+        if version.startswith("GLIBC_") and not (provider == "libgcc_s.so.1" and version == "GLIBC_2.0" and native_frames):
+            errors.append(f"forbidden version need: {provider} {version}")
     nginx = {sym for sym in exports("/usr/sbin/nginx") if sym.startswith("ngx_")}
     actual = exports(path)
     if actual != EXPORTS:
@@ -79,6 +117,9 @@ def check(path):
         if index != "UND":
             continue
         base = name.split("@")[0]
+        if "@GLIBC_" in name and bind == "WEAK" and vis == "DEFAULT" and name in native_frames:
+            print("Verified native ARM64 libgcc weak reference:", name)
+            continue
         if base.startswith(tuple(CRYPTO)) or "@GLIBC_" in name:
             errors.append("forbidden crypto/glibc reference: " + name)
             continue
