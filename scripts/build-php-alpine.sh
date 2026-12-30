@@ -16,7 +16,7 @@ grep -Eq '^VERSION_ID="?3\.25(\.[0-9]+)?"?$' /etc/os-release
 prefix=/opt/mpn/php/$mm
 test ! -e "$prefix"
 apk add --no-cache build-base linux-headers autoconf bison re2c pkgconf xz tar curl ca-certificates perl \
-  libxml2-dev curl-dev sqlite-dev oniguruma-dev openssl-dev libzip-dev zlib-dev bzip2-dev \
+  libxml2-dev curl-dev sqlite-dev libpq-dev oniguruma-dev openssl-dev libzip-dev zlib-dev bzip2-dev \
   libpng-dev libjpeg-turbo-dev libwebp-dev freetype-dev pax-utils fcgi python3
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -101,7 +101,7 @@ else:
 PY
 set -- --prefix="$prefix" --with-config-file-path="$prefix/etc" --with-config-file-scan-dir="$prefix/etc/conf.d" \
   --enable-fpm --disable-cgi --enable-opcache --enable-mbstring --enable-mysqlnd --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \
-  --with-sqlite3 --with-pdo-sqlite --with-curl "$ossl_arg" --with-zlib --with-bz2
+  --with-sqlite3 --with-pdo-sqlite --with-pgsql=/usr --with-pdo-pgsql=/usr --with-curl "$ossl_arg" --with-zlib --with-bz2
 case "$mm" in
   5.6)
     # Same ARM64 register constraint fix as the checked EL build.

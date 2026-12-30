@@ -22,7 +22,7 @@ if [ "${2:-}" = artifact ]; then
 fi
 "$prefix/bin/php" -v
 test "$("$prefix/bin/php" -r 'echo PHP_VERSION;')" = "$version"
-"$prefix/bin/php" -r 'foreach (["mysqli","pdo_mysql","pdo_sqlite","sqlite3","curl","openssl","zip","mbstring","gd","xml","Zend OPcache"] as $m) { if (!extension_loaded($m)) {fwrite(STDERR, "missing $m\n"); exit(1);} } $db=new SQLite3(":memory:"); if ($db->querySingle("SELECT 42") != 42) exit(1); echo OPENSSL_VERSION_TEXT, PHP_EOL;'
+"$prefix/bin/php" -r 'foreach (["mysqli","pdo_mysql","pgsql","pdo_pgsql","pdo_sqlite","sqlite3","curl","openssl","zip","mbstring","gd","xml","Zend OPcache"] as $m) { if (!extension_loaded($m)) {fwrite(STDERR, "missing $m\n"); exit(1);} } $db=new SQLite3(":memory:"); if ($db->querySingle("SELECT 42") != 42) exit(1); echo OPENSSL_VERSION_TEXT, PHP_EOL;'
 if [ "$mm" = 5.6 ]; then
   "$prefix/bin/php" -r 'exit(extension_loaded("mysql") ? 0 : 1);'
 fi
@@ -56,3 +56,31 @@ EOF
 for i in $(seq 1 10); do test -S "$sock" && break; sleep 1; done
 SCRIPT_FILENAME=/srv/php-test/index.php REQUEST_METHOD=GET cgi-fcgi -bind -connect "$sock" | grep -F "PHP_FPM_OK $version 42"
 echo "PHP_RUNTIME_PASS $version"
+
+# Verify PostgreSQL authentication against an actual server in the clean runtime
+# container. This checks native libpq and legacy PDO/pgsql bindings with SCRAM.
+if [ "${2:-}" = artifact ]; then
+  apk add --no-cache openrc postgresql18 postgresql18-client postgresql18-openrc
+  printf '\nrc_sys="docker"\n' >> /etc/rc.conf
+  mkdir -p /run/openrc
+  printf 'default\n' > /run/openrc/softlevel
+  cat >/etc/init.d/container-net <<'SERVICE'
+#!/sbin/openrc-run
+depend() { provide net; }
+start() { ip route >/dev/null; }
+SERVICE
+  chmod +x /etc/init.d/container-net
+  rc-update add container-net default
+  rc-service container-net start
+  pg_versions set-default 18
+  data=/var/lib/postgresql/18/data
+  printf 'pg_version=18\nconf_dir=%s\nauto_setup=no\n' "$data" >/etc/conf.d/postgresql
+  rc-service postgresql setup
+  printf "local all all peer\nhost all all 127.0.0.1/32 scram-sha-256\n" >"$data/pg_hba.conf"
+  printf "\nlisten_addresses='127.0.0.1'\npassword_encryption='scram-sha-256'\n" >>"$data/postgresql.conf"
+  rc-service postgresql start
+  su -s /bin/sh postgres -c "psql -X -v ON_ERROR_STOP=1 -d postgres -c \"CREATE ROLE mpn_fixture LOGIN PASSWORD 'FixturePassword123';\""
+  "$prefix/bin/php" -r '$db=pg_connect("host=127.0.0.1 dbname=postgres user=mpn_fixture password=FixturePassword123"); if (!$db || pg_fetch_result(pg_query($db,"SELECT 42"),0,0)!=="42") exit(1); $pdo=new PDO("pgsql:host=127.0.0.1;dbname=postgres","mpn_fixture","FixturePassword123"); exit((int)$pdo->query("SELECT 42")->fetchColumn()===42 ? 0 : 1);'
+  rc-service postgresql stop
+  echo "PHP_POSTGRES_SCRAM_PASS $version"
+fi
