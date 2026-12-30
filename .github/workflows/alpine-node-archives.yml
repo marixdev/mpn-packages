@@ -1,0 +1,73 @@
+name: Alpine Node.js multi-version archives
+on:
+  push:
+    branches: [feat/alpine-node-archives]
+    paths: ['scripts/package-node-alpine.sh', '.github/workflows/alpine-node-archives.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: alpine-node-3.25-rc1
+  cancel-in-progress: false
+jobs:
+  native:
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        major: ["18", "20", "22", "24", "26"]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Package and test native musl runtime
+        run: bash scripts/package-node-alpine.sh "${{ matrix.major }}" "${{ matrix.arch }}" "$PWD/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-${{ matrix.major }}-alpine3.25-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+  stage:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: alpine-node-3.25-rc1
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-*-alpine3.25-*
+          path: raw
+      - name: Verify complete matrix and publish package prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir stage
+          for major in 18 20 22 24 26; do
+            for arch in amd64 arm64; do
+              name="node-$major-alpine3.25-$arch"
+              dir="raw/$name"
+              test "$(wc -l < "$dir/SHA256SUMS")" -eq 3
+              (cd "$dir" && sha256sum --strict -c SHA256SUMS)
+              grep -Eq "^version=v$major\\.[0-9]+\\.[0-9]+$" "$dir/$name-provenance.txt"
+              grep -qx "architecture=$arch" "$dir/$name-provenance.txt"
+              cp "$dir/$name.tar.gz" "$dir/$name-LICENSE.txt" "$dir/$name-provenance.txt" stage/
+              cat "$dir/$name-provenance.txt"
+            done
+          done
+          test "$(find stage -name '*.tar.gz' | wc -l)" -eq 10
+          (cd stage && sha256sum *.tar.gz *-LICENSE.txt *-provenance.txt > SHA256SUMS && cat SHA256SUMS)
+          printf 'repository=%s\nworkflow_run=%s\nsource_commit=%s\n' "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA" > stage/PROVENANCE.txt
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Candidate release already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          gh release create "$TAG" stage/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --draft --latest=false \
+            --title "Alpine 3.25 Node.js runtimes (RC1)" \
+            --notes "Verified Docker Official Image-derived native musl runtimes, tested on Alpine 3.25 for AMD64 and ARM64. Node.js 18 and 20 are EOL; provided only for legacy compatibility. This is a package prerelease, not a Mini Panel release."
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
