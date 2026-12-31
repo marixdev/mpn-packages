@@ -1,0 +1,46 @@
+name: PHP Alpine source optional module canary
+on:
+  push:
+    branches: [feat/alpine-php-optional-modules]
+    paths:
+      - 'scripts/build-php-alpine.sh'
+      - 'scripts/test-php-alpine-runtime.sh'
+      - '.github/workflows/alpine-php-optional-modules.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    name: PHP ${{ matrix.php.v }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        arch: [amd64, arm64]
+        php:
+          # 5.6 to 7.3 source hashes are the same pins used by el.yml.
+          - { v: "5.6.40", sha: "1369a51eee3995d7fbd1c5342e5cc917760e276d561595b6052b21ace2656d1c" }
+          - { v: "8.2.36", sha: "df50a00d2b453096608bf2bd98a9fab9a3df8678a77b93011b65c3cfe9a018fa" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and exercise PHP CLI/FPM on musl
+        env:
+          PHP_VERSION: ${{ matrix.php.v }}
+          PHP_SHA256: ${{ matrix.php.sha }}
+        run: |
+          mkdir -p "$PWD/out"
+          docker run --rm -v "$PWD/scripts:/src:ro" -v "$PWD/out:/out" alpine:3.25 sh /src/build-php-alpine.sh "$PHP_VERSION" "$PHP_SHA256" /out
+      - name: Verify artifact on clean Alpine with runtime libraries only
+        env:
+          PHP_VERSION: ${{ matrix.php.v }}
+        run: docker run --rm -v "$PWD/scripts:/src:ro" -v "$PWD/out:/out:ro" alpine:3.25 sh /src/test-php-alpine-runtime.sh "$PHP_VERSION" artifact
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: php-optional-${{ matrix.php.v }}-alpine3.25-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error

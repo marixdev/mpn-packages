@@ -101,7 +101,8 @@ else:
 PY
 set -- --prefix="$prefix" --with-config-file-path="$prefix/etc" --with-config-file-scan-dir="$prefix/etc/conf.d" \
   --enable-fpm --disable-cgi --enable-opcache --enable-mbstring --enable-mysqlnd --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \
-  --with-sqlite3 --with-pdo-sqlite --with-pgsql=/usr --with-pdo-pgsql=/usr --with-curl "$ossl_arg" --with-zlib --with-bz2
+  --with-sqlite3 --with-pdo-sqlite --with-pgsql=/usr --with-pdo-pgsql=/usr --with-curl "$ossl_arg" --with-zlib --with-bz2 \
+  --enable-bcmath=shared --enable-exif=shared --enable-ftp=shared --enable-soap=shared --enable-sockets=shared
 case "$mm" in
   5.6)
     # Same ARM64 register constraint fix as the checked EL build.
@@ -126,6 +127,11 @@ install -d "$prefix/etc/conf.d" "$prefix/etc/php-fpm.d"
 install -m 0644 php.ini-production "$prefix/etc/php.ini"
 ext="$("$prefix/bin/php-config" --extension-dir)"
 test -s "$ext/opcache.so"
+# Optional modules stay shared, so per-site PHP configuration can disable them.
+for module in bcmath exif ftp soap sockets; do
+  test -s "$ext/$module.so"
+  printf 'extension=%s/%s.so\n' "$ext" "$module" > "$prefix/etc/conf.d/20-$module.ini"
+done
 printf 'zend_extension=%s/opcache.so\nopcache.memory_consumption=32\n' "$ext" > "$prefix/etc/conf.d/10-opcache.ini"
 printf 'openssl.cafile=/etc/ssl/certs/ca-certificates.crt\ncurl.cainfo=/etc/ssl/certs/ca-certificates.crt\n' > "$prefix/etc/conf.d/00-ca.ini"
 cat > "$prefix/etc/php-fpm.conf" <<EOF

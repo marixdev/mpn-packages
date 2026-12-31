@@ -23,6 +23,8 @@ fi
 "$prefix/bin/php" -v
 test "$("$prefix/bin/php" -r 'echo PHP_VERSION;')" = "$version"
 "$prefix/bin/php" -r 'foreach (["mysqli","pdo_mysql","pgsql","pdo_pgsql","pdo_sqlite","sqlite3","curl","openssl","zip","mbstring","gd","xml","Zend OPcache"] as $m) { if (!extension_loaded($m)) {fwrite(STDERR, "missing $m\n"); exit(1);} } $db=new SQLite3(":memory:"); if ($db->querySingle("SELECT 42") != 42) exit(1); echo OPENSSL_VERSION_TEXT, PHP_EOL;'
+"$prefix/bin/php" -r 'foreach (array("bcmath","exif","ftp","soap","sockets") as $m) { if (!extension_loaded($m)) {fwrite(STDERR,"missing optional $m\n"); exit(1);} } if (bcadd("2","3")!=="5" || !class_exists("SoapClient") || !function_exists("socket_create") || !function_exists("ftp_connect") || !function_exists("exif_read_data")) exit(1);'
+"$prefix/bin/php" -n -r 'foreach(array("bcmath","exif","ftp","soap","sockets") as $m) {if (extension_loaded($m)) {fwrite(STDERR,"not shared: $m\n"); exit(1);}}'
 if [ "$mm" = 5.6 ]; then
   "$prefix/bin/php" -r 'exit(extension_loaded("mysql") ? 0 : 1);'
 fi
