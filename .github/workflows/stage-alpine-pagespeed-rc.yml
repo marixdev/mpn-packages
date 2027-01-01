@@ -1,0 +1,71 @@
+name: Stage revalidated Alpine PageSpeed package
+on:
+  push:
+    branches: [test/alpine-modules]
+    paths: ['.github/workflows/stage-alpine-pagespeed-rc.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: alpine-pagespeed-1.30.9-rc1
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/test/alpine-modules'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: "53110328033"
+      REF: dc32aa9913384dbcb3b5679246b1e2de1a2b74db
+      TAG: alpine-pagespeed-1.30.9-rc1
+    steps:
+      - name: Confirm verified source run and collect exact artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg ref "$REF" '
+            .head_sha == $ref and .head_branch == "test/alpine-modules" and
+            .path == ".github/workflows/revalidate-alpine-pagespeed.yml" and .conclusion == "success"'
+          mkdir stage
+          for arch in amd64 arm64; do
+            case "$arch" in
+              amd64) id=18390255479; sha=331928ec4667a9373007ed500222281c63659f4319a4a9aa38783275408cfc99; suffix="" ;;
+              arm64) id=18389402564; sha=4cce5fb703e733a28bbd72524d0e4cadd8dafbf408dca8fa8373c5d4ae65517d; suffix="-arm64" ;;
+            esac
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" |
+              jq -e --arg name "revalidated-pagespeed-alpine3.25-$arch" --arg digest "sha256:$sha" --arg ref "$REF" --argjson run "$RUN" '
+                .name == $name and .expired == false and .digest == $digest and
+                .workflow_run.id == $run and .workflow_run.head_sha == $ref'
+            curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$RUNNER_TEMP/$arch.zip"
+            printf '%s  %s\n' "$sha" "$RUNNER_TEMP/$arch.zip" | sha256sum --strict -c -
+            mkdir "$arch"
+            unzip -q "$RUNNER_TEMP/$arch.zip" -d "$arch"
+            (cd "$arch" && sha256sum --strict -c SHA256SUMS)
+            module="ngx_pagespeed_module-alpine3.25-nginx1.30.9$suffix.so"
+            test -s "$arch/$module"
+            cp "$arch/$module" stage/
+            cp "$arch/PROVENANCE.txt" "stage/PROVENANCE-$arch.txt"
+            cp "$arch/pagespeed-symbol-versions.txt" "stage/symbol-versions-$arch.txt"
+          done
+          (cd stage && sha256sum *.so *.txt | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alpine-pagespeed-1.30.9-rc1-verified
+          path: stage/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish package candidate, not Mini Panel release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Package candidate already exists; refusing overwrite"; exit 1
+          fi
+          gh release create "$TAG" stage/* --repo "$GITHUB_REPOSITORY" --target "$REF" \
+            --draft --prerelease --latest=false --title "Alpine 3.25 PageSpeed / Nginx 1.30.9 RC1" \
+            --notes "Native AMD64 and ARM64 PageSpeed 2.8.1 modules from verified run 52443180074, rechecked in fresh Alpine 3.25 without gcompat in run 53110328033. Exact nginx APK 1.30.9-r0. Package candidate only; Panel integration is separately tested."
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
