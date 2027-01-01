@@ -1,0 +1,78 @@
+name: Publish verified native Alpine ModSecurity
+on:
+  push:
+    branches: [test/alpine-modules]
+    paths: ['.github/workflows/publish-alpine-modsecurity.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04, machine: x86_64, id: "18112767011", digest: "2d08eeb59141b4e78a253e6790b6769e11c26ad4dddbec2a133ae3385351142e"}
+          - {arch: arm64, runner: ubuntu-24.04-arm, machine: aarch64, id: "18110819958", digest: "107b90ebdb995f57cf921cb062f1ba8e617ca824c57883843bd1c64e9ae636f3"}
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARCH: ${{ matrix.arch }}
+      ID: ${{ matrix.id }}
+      DIGEST: ${{ matrix.digest }}
+      MACHINE: ${{ matrix.machine }}
+      SOURCE: 1bef544e693358d065e01007e29a153f974f3928
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1bef544e693358d065e01007e29a153f974f3928
+          persist-credentials: false
+      - name: Validate provenance and test archived binary
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$MACHINE"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52444124012" | jq -e --arg sha "$SOURCE" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/alpine-modules.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52444124012/jobs?per_page=100" | jq -e --arg name "modsecurity / $ARCH" '[.jobs[]|select(.name==$name and .conclusion=="success")]|length==1'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID" | jq -e --arg name "alpine3.25-modsecurity-raw-$ARCH" --arg digest "sha256:$DIGEST" --arg sha "$SOURCE" '.name==$name and .expired==false and .digest==$digest and .workflow_run.id==52444124012 and .workflow_run.head_sha==$sha'
+          curl -fsSL --retry 3 --proto '=https' -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ID/zip" -o "$RUNNER_TEMP/native.zip"
+          printf '%s  %s\n' "$DIGEST" "$RUNNER_TEMP/native.zip" | sha256sum --strict -c -
+          mkdir reused
+          unzip -q "$RUNNER_TEMP/native.zip" -d reused
+          (cd reused && sha256sum --strict -c RAW-SHA256SUMS)
+          test "$(find reused -type f -name '*.so' | wc -l)" -eq 1
+          echo 'a3ecf5d5b0f8001e2eaf2006448fc8e22d6b645d7fc1c71268be5b99a7395a2d  reused/coreruleset-4.25.2.tar.gz' | sha256sum -c -
+          docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/reused:/out:ro" alpine:3.25 sh -ec 'apk add --no-cache bash && bash /src/scripts/check-alpine-module.sh modsecurity'
+          mkdir -p release
+          suffix=""; if [ "$ARCH" = arm64 ]; then suffix="-arm64"; fi
+          cp reused/ngx_http_modsecurity_module-*.so "release/ngx_http_modsecurity_module-alpine3.25-nginx1.30.9$suffix.so"
+          cp reused/coreruleset-4.25.2.tar.gz release/
+          printf 'source_run=52444124012\nsource_commit=%s\nsource_artifact=%s\nsource_zip_sha256=%s\n' "$SOURCE" "$ID" "$DIGEST" > "release/PROVENANCE-$ARCH.txt"
+          (cd release && sha256sum *.so *.tar.gz *.txt | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-modsecurity-${{ matrix.arch }}
+          path: release/
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: verified-modsecurity-*
+          path: verified
+      - name: Publish verified musl artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do (cd "verified/verified-modsecurity-$arch" && sha256sum --strict -c SHA256SUMS); done
+          cmp verified/verified-modsecurity-{amd64,arm64}/coreruleset-4.25.2.tar.gz
+          mkdir release
+          cp verified/verified-modsecurity-*/*.so verified/verified-modsecurity-*/PROVENANCE-*.txt release/
+          cp verified/verified-modsecurity-amd64/coreruleset-4.25.2.tar.gz release/
+          (cd release && sha256sum *.so *.tar.gz *.txt | tee SHA256SUMS)
+          gh release create alpine-modsecurity-1.30.9-r1 release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "Alpine 3.25 ModSecurity / Nginx 1.30.9" --notes "Native musl modules AMD64 and ARM64, verified from run 52444124012 and fresh native Alpine smoke tests. OWASP CRS 4.25.2, pinned nginx APK revision 1.30.9-r0."
