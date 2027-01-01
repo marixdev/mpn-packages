@@ -1,0 +1,86 @@
+name: Revalidate archived Alpine PageSpeed modules
+on:
+  push:
+    branches: [test/alpine-modules]
+    paths: ['.github/workflows/revalidate-alpine-pagespeed.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/test/alpine-modules'
+    name: Reuse PageSpeed / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            machine: x86_64
+            runner: ubuntu-24.04
+            id: "18119461950"
+            digest: a9bcb62907a7033e56e6323a88eac3de01a50b13e32aeed075e7bcb82b1b8d3a
+            module: ngx_pagespeed_module-alpine3.25-nginx1.30.9.so
+          - arch: arm64
+            machine: aarch64
+            runner: ubuntu-24.04-arm
+            id: "18120512322"
+            digest: a88a9b97c4063111c02626e33f10cd297b8a9c1f0e6e6ef3a94789d44155282a
+            module: ngx_pagespeed_module-alpine3.25-nginx1.30.9-arm64.so
+    env:
+      SOURCE: ca23b54b0f323152c1daf119ec89fb25ce7fa34a
+      SOURCE_RUN: "52443180074"
+      ARCH: ${{ matrix.arch }}
+      MACHINE: ${{ matrix.machine }}
+      ARTIFACT_ID: ${{ matrix.id }}
+      ZIP_SHA256: ${{ matrix.digest }}
+      MODULE: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ca23b54b0f323152c1daf119ec89fb25ce7fa34a
+          persist-credentials: false
+      - name: Verify original successful job and artifact provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$MACHINE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e --arg source "$SOURCE" '
+            .head_sha == $source and .head_branch == "test/alpine-modules" and
+            .path == ".github/workflows/pagespeed-unified-candidate.yml" and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs?per_page=100" |
+            jq -e --arg name "PageSpeed / alpine3.25 / $ARCH" '
+              [.jobs[] | select(.name == $name)] | length == 1 and all(.[]; .status == "completed" and .conclusion == "success")'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" |
+            jq -e --arg name "pagespeed-nginx1.30.9-alpine3.25-$ARCH" --arg digest "sha256:$ZIP_SHA256" --arg source "$SOURCE" --argjson run "$SOURCE_RUN" '
+              .name == $name and .expired == false and .digest == $digest and
+              .workflow_run.id == $run and .workflow_run.head_sha == $source'
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" -o "$RUNNER_TEMP/pagespeed.zip"
+          printf '%s  %s\n' "$ZIP_SHA256" "$RUNNER_TEMP/pagespeed.zip" | sha256sum --strict -c -
+          mkdir reused
+          unzip -q "$RUNNER_TEMP/pagespeed.zip" -d reused
+          (cd reused && sha256sum --strict -c SHA256SUMS)
+          test -s "reused/$MODULE"
+          test "$(find reused -type f -name '*.so' | wc -l)" -eq 1
+      - name: Fresh native Alpine runtime test (no rebuild, no gcompat)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/reused:/out:ro" alpine:3.25 \
+            sh -ec 'apk add --no-cache bash && bash /src/scripts/check-alpine-module.sh pagespeed'
+          printf 'source_run=%s\nsource_commit=%s\nsource_artifact=%s\nsource_zip_sha256=%s\n' \
+            "$SOURCE_RUN" "$SOURCE" "$ARTIFACT_ID" "$ZIP_SHA256" > reused/PROVENANCE.txt
+          (cd reused && sha256sum "$MODULE" PROVENANCE.txt pagespeed-symbol-versions.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: revalidated-pagespeed-alpine3.25-${{ matrix.arch }}
+          path: reused/
+          if-no-files-found: error
+          retention-days: 30
