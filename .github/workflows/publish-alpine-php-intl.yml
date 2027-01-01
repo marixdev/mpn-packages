@@ -1,0 +1,49 @@
+name: Publish verified Alpine intl add-ons
+on:
+  push:
+    branches: [release/alpine-php-intl-rc1]
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: "53133652067"
+      TESTED_SHA: "1fbe6e7ec9e2ede90e3cbcca7e8c5fdfa12a92bc"
+      TAG: alpine-php-intl-3.25-rc1
+    steps:
+      - name: Require successful source runtime module tests
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 100); do
+            data=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID")
+            test "$(jq -r .head_sha <<<"$data")" = "$TESTED_SHA"
+            if [ "$(jq -r .status <<<"$data")" = completed ]; then
+              test "$(jq -r .conclusion <<<"$data")" = success
+              break
+            fi
+            sleep 15
+          done
+          test "$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .conclusion)" = success
+      - name: Publish only verified module artifacts
+        run: |
+          set -euo pipefail
+          mkdir artifacts assets
+          gh run download "$RUN_ID" --dir artifacts
+          for ver in 8.1.34 8.2.36; do
+            for arch in amd64 arm64; do
+              name="php-$ver-alpine3.25-$arch-intl.so"
+              mapfile -t found < <(find artifacts -type f -name "$name")
+              test "${#found[@]}" = 1
+              test -s "${found[0]}"
+              cp "${found[0]}" "assets/$name"
+            done
+          done
+          (cd assets && sha256sum *.so > SHA256SUMS && cat SHA256SUMS)
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "Refusing to overwrite existing release"; exit 1; fi
+          gh release create "$TAG" assets/* --target "$TESTED_SHA" --prerelease --title "Alpine 3.25 PHP source intl add-ons RC1" --notes "ABI-matched modules for PHP 8.1.34 and 8.2.36, tested on AMD64 and ARM64 against the existing pinned source runtimes. Verify SHA256SUMS and install ICU libraries before loading. Do not mix PHP versions."
