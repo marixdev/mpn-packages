@@ -1,0 +1,50 @@
+name: Alpine source PHP intl add-on
+on:
+  push:
+    branches: [feat/alpine-php-intl]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        php:
+          - {version: "8.1.34", sha: "ffa9e0982e82eeaea848f57687b425ed173aa278fe563001310ae2638db5c251"}
+          - {version: "8.2.36", sha: "df50a00d2b453096608bf2bd98a9fab9a3df8678a77b93011b65c3cfe9a018fa"}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ABI-matched intl module
+        env:
+          PHP_VERSION: ${{ matrix.php.version }}
+          PHP_SHA256: ${{ matrix.php.sha }}
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD/scripts:/src:ro" -v "$PWD/out:/out" alpine:3.25 sh /src/build-php-alpine.sh "$PHP_VERSION" "$PHP_SHA256" /out
+          sha256sum out/*-intl.so
+      - name: Test module against pinned existing runtime
+        env:
+          PHP_VERSION: ${{ matrix.php.version }}
+        run: |
+          docker run --rm -v "$PWD/out:/out:ro" -e PHP_VERSION alpine:3.25 sh -ec '
+            apk add --no-cache curl xz tar icu-libs ca-certificates
+            case "$(uname -m)" in x86_64) arch=amd64;; aarch64) arch=arm64;; esac
+            name=php-$PHP_VERSION-alpine3.25-$arch
+            base=https://github.com/marixdev/mpn-packages/releases/download/alpine-php-3.25-optional-rc1/$name
+            curl -fsSL "$base.tar.xz" -o /tmp/runtime.tar.xz
+            curl -fsSL "$base-runtime-libraries.txt" -o /tmp/libs
+            set --
+            while IFS= read -r l; do set -- "$@" "so:$l"; done </tmp/libs
+            apk add --no-cache "$@"
+            tar -xJf /tmp/runtime.tar.xz -C /
+            php=/opt/mpn/php/${PHP_VERSION%.*}/bin/php
+            "$php" -d extension=/out/$name-intl.so -r "exit(extension_loaded(\"intl\") && class_exists(\"IntlDateFormatter\") ? 0 : 1);"
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intl-${{ matrix.php.version }}-${{ matrix.runner }}
+          path: out/*-intl.so

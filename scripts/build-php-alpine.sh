@@ -18,6 +18,7 @@ test ! -e "$prefix"
 apk add --no-cache build-base linux-headers autoconf bison re2c pkgconf xz tar curl ca-certificates perl \
   libxml2-dev curl-dev sqlite-dev libpq-dev oniguruma-dev openssl-dev libzip-dev zlib-dev bzip2-dev \
   libpng-dev libjpeg-turbo-dev libwebp-dev freetype-dev pax-utils fcgi python3
+case "$mm" in 8.1|8.2) apk add --no-cache icu-dev; export CXXFLAGS="-O2 -std=c++17";; esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -103,6 +104,7 @@ set -- --prefix="$prefix" --with-config-file-path="$prefix/etc" --with-config-fi
   --enable-fpm --disable-cgi --enable-opcache --enable-mbstring --enable-mysqlnd --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \
   --with-sqlite3 --with-pdo-sqlite --with-pgsql=/usr --with-pdo-pgsql=/usr --with-curl "$ossl_arg" --with-zlib --with-bz2 \
   --enable-bcmath=shared --enable-exif=shared --enable-ftp=shared --enable-soap=shared --enable-sockets=shared
+case "$mm" in 8.1|8.2) set -- "$@" --enable-intl=shared;; esac
 case "$mm" in
   5.6)
     # Same ARM64 register constraint fix as the checked EL build.
@@ -132,6 +134,15 @@ for module in bcmath exif ftp soap sockets; do
   test -s "$ext/$module.so"
   printf 'extension=%s/%s.so\n' "$ext" "$module" > "$prefix/etc/conf.d/20-$module.ini"
 done
+case "$mm" in
+  8.1|8.2)
+    test -s "$ext/intl.so"
+    printf 'extension=%s/intl.so\n' "$ext" > "$prefix/etc/conf.d/20-intl.ini"
+    "$prefix/bin/php" -r 'exit(extension_loaded("intl") && class_exists("IntlDateFormatter") ? 0 : 1);'
+    mkdir -p "$out"
+    cp "$ext/intl.so" "$out/php-$version-alpine3.25-$arch-intl.so"
+    ;;
+esac
 printf 'zend_extension=%s/opcache.so\nopcache.memory_consumption=32\n' "$ext" > "$prefix/etc/conf.d/10-opcache.ini"
 printf 'openssl.cafile=/etc/ssl/certs/ca-certificates.crt\ncurl.cainfo=/etc/ssl/certs/ca-certificates.crt\n' > "$prefix/etc/conf.d/00-ca.ini"
 cat > "$prefix/etc/php-fpm.conf" <<EOF
